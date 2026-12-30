@@ -1,8 +1,6 @@
 package com.example.demo.shop;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -12,33 +10,35 @@ import java.util.List;
 @Service
 public class OrderService {
 
-    public record OrderLine(Long productId, String productName, double unitPrice, int quantity, double subtotal) {}
+    private final OrderRepository orders;
+    private final ProductRepository products;
+    private final CartRepository carts;
+    private final CustomerService customers;
 
-    public record Order(Long id, String customerName, String email, String address,
-            double total, String status, String createdAt, List<OrderLine> items) {}
-
-    private final JdbcTemplate jdbc;
-
-    public OrderService(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public OrderService(OrderRepository orders, ProductRepository products, CartRepository carts,
+            CustomerService customers) {
+        this.orders = orders;
+        this.products = products;
+        this.carts = carts;
+        this.customers = customers;
     }
 
-    private static final RowMapper<Order> ORDER_MAPPER = (rs, rowNum) -> new Order(
-            rs.getLong("id"),
-            rs.getString("customer_name"),
-            rs.getString("email"),
-            rs.getString("address"),
-            rs.getDouble("total"),
-            rs.getString("status"),
-            rs.getTimestamp("created_at") == null ? null : rs.getTimestamp("created_at").toString(),
-            null);
-
-    private static final RowMapper<OrderLine> LINE_MAPPER = (rs, rowNum) -> new OrderLine(
-            rs.getLong("product_id"),
-            rs.getString("product_name"),
-            rs.getDouble("unit_price"),
-            rs.getInt("quantity"),
-            rs.getDouble("subtotal"));
+    @Transactional
+    public Order checkout(Long customerId, String address) {
+        if (customerId == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "customerId is required");
+        }
+        Customer customer = customers.get(customerId);
+        Cart cart = new Cart();
+        for (CartRepository.CartLine line : carts.getItems(customer.id())) {
+            Product p = products.findById(line.productId());
+            if (p != null) cart.add(p, line.quantity());
+        }
+        Order order = placeOrder(customer.name(), customer.email(),
+                address != null ? address : customer.address(), cart);
+        carts.clear(customer.id());
+        return order;
+    }
 
     @Transactional
     public Order placeOrder(String customerName, String email, String address, Cart cart) {
@@ -53,8 +53,7 @@ public class OrderService {
 
         double totalCalc = 0;
         for (Cart.CartItem item : cart.getItems().values()) {
-            Product db = jdbc.query("SELECT * FROM products WHERE id = ?",
-                    ProductRepository.mapper(), item.getProduct().id()).stream().findFirst().orElse(null);
+            Product db = products.findById(item.getProduct().id());
             if (db == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Product no longer exists: " + item.getProduct().name());
@@ -68,36 +67,18 @@ public class OrderService {
         }
         final double total = Math.round(totalCalc * 100.0) / 100.0;
 
-        org.springframework.jdbc.support.KeyHolder kh = new org.springframework.jdbc.support.GeneratedKeyHolder();
-        jdbc.update(con -> {
-            var ps = con.prepareStatement(
-                    "INSERT INTO orders (customer_name, email, address, total, status) VALUES (?, ?, ?, ?, 'PLACED')",
-                    java.sql.Statement.RETURN_GENERATED_KEYS);
-            ps.setString(1, customerName);
-            ps.setString(2, email);
-            ps.setString(3, address);
-            ps.setDouble(4, total);
-            return ps;
-        }, kh);
-        Number key = kh.getKey();
-        long orderId = key == null ? 0L : key.longValue();
-
+        long orderId = orders.insert(customerName, email, address, total);
         for (Cart.CartItem item : cart.getItems().values()) {
-            Product db = jdbc.query("SELECT * FROM products WHERE id = ?",
-                    ProductRepository.mapper(), item.getProduct().id()).stream().findFirst().orElseThrow();
-            jdbc.update(
-                    "INSERT INTO order_items (order_id, product_id, product_name, unit_price, quantity, subtotal) VALUES (?, ?, ?, ?, ?, ?)",
-                    orderId, db.id(), db.name(), db.price(), item.getQuantity(), db.price() * item.getQuantity());
-            jdbc.update("UPDATE products SET stock = stock - ? WHERE id = ?", item.getQuantity(), db.id());
+            Product product = products.findById(item.getProduct().id());
+            orders.addLine(orderId, product, item.getQuantity());
+            products.decreaseStock(product.id(), item.getQuantity());
         }
-
         return findById(orderId);
     }
 
     @Transactional
     public Order cancelOrder(long orderId, String email) {
-        Order order = jdbc.query("SELECT * FROM orders WHERE id = ?", ORDER_MAPPER, orderId)
-                .stream().findFirst().orElse(null);
+        Order order = findById(orderId);
         if (order == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found: " + orderId);
         }
@@ -108,44 +89,23 @@ public class OrderService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Order " + orderId + " is " + order.status() + " and can no longer be cancelled");
         }
-        jdbc.update("UPDATE orders SET status = 'CANCELLED' WHERE id = ?", orderId);
-        List<OrderLine> lines = items(orderId);
-        for (OrderLine line : lines) {
+        orders.cancel(orderId);
+        for (OrderLine line : order.items()) {
             if (line.productId() != null) {
-                jdbc.update("UPDATE products SET stock = stock + ? WHERE id = ?", line.quantity(), line.productId());
+                products.restoreStock(line.productId(), line.quantity());
             }
         }
         return findById(orderId);
     }
 
     public Order findById(long orderId) {
-        Order order = jdbc.query("SELECT * FROM orders WHERE id = ?", ORDER_MAPPER, orderId)
-                .stream().findFirst().orElse(null);
-        if (order == null)
-            return null;
-        return new Order(order.id(), order.customerName(), order.email(), order.address(),
-                order.total(), order.status(), order.createdAt(), items(orderId));
+        return orders.findById(orderId);
     }
 
     public List<Order> historyByEmail(String email) {
         if (email == null || email.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "email query parameter is required");
         }
-        List<Order> orders = jdbc.query("SELECT * FROM orders WHERE email = ? ORDER BY created_at DESC, id DESC",
-                ORDER_MAPPER, email);
-        return orders.stream()
-                .map(o -> new Order(o.id(), o.customerName(), o.email(), o.address(),
-                        o.total(), o.status(), o.createdAt(), items(o.id())))
-                .toList();
-    }
-
-    private List<OrderLine> items(long orderId) {
-        return jdbc.query(
-                "SELECT product_id, product_name, unit_price, quantity, subtotal FROM order_items WHERE order_id = ?",
-                LINE_MAPPER, orderId);
-    }
-
-    private static RowMapper<Product> mapper() {
-        return ProductRepository.mapper();
+        return orders.historyByEmail(email);
     }
 }

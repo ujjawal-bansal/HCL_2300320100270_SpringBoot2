@@ -12,36 +12,15 @@ import java.util.Map;
 @RequestMapping("/api")
 public class ShopController {
 
-    private final ProductRepository products;
     private final OrderService orders;
-    private final CartRepository carts;
-    private final CustomerRepository customers;
 
-    public ShopController(ProductRepository products, OrderService orders, CartRepository carts,
-            CustomerRepository customers) {
-        this.products = products;
+    public ShopController(OrderService orders) {
         this.orders = orders;
-        this.carts = carts;
-        this.customers = customers;
     }
 
     @PostMapping("/checkout")
     public Map<String, Object> checkout(@RequestBody CheckoutRequest req) {
-        if (req.customerId() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "customerId is required");
-        }
-        Customer customer = customers.findById(req.customerId());
-        if (customer == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found: " + req.customerId());
-        }
-        Cart cart = new Cart();
-        for (CartRepository.CartLine line : carts.getItems(customer.id())) {
-            Product p = products.findById(line.productId());
-            if (p != null) cart.add(p, line.quantity());
-        }
-        OrderService.Order order = orders.placeOrder(customer.name(), customer.email(),
-                req.address() != null ? req.address() : customer.address(), cart);
-        carts.clear(customer.id());
+        Order order = orders.checkout(req.customerId(), req.address());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("message", "Order placed");
         payload.put("order", order);
@@ -49,13 +28,13 @@ public class ShopController {
     }
 
     @GetMapping("/orders")
-    public List<OrderService.Order> orderHistory(@RequestParam String email) {
+    public List<Order> orderHistory(@RequestParam String email) {
         return orders.historyByEmail(email);
     }
 
     @GetMapping("/orders/{id}")
-    public OrderService.Order getOrder(@PathVariable long id) {
-        OrderService.Order order = orders.findById(id);
+    public Order getOrder(@PathVariable long id) {
+        Order order = orders.findById(id);
         if (order == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found: " + id);
         }
@@ -64,7 +43,7 @@ public class ShopController {
 
     @PostMapping("/orders/{id}/cancel")
     public Map<String, Object> cancelOrder(@PathVariable long id, @RequestBody CancelRequest req) {
-        OrderService.Order order = orders.cancelOrder(id, req.email());
+        Order order = orders.cancelOrder(id, req.email());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("message", "Order " + id + " cancelled and stock restored");
         payload.put("order", order);

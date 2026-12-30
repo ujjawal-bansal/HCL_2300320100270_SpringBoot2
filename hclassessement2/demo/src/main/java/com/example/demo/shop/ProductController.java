@@ -14,9 +14,9 @@ public class ProductController {
 
     private static final String ADMIN_KEY = "admin123";
 
-    private final ProductRepository products;
+    private final ProductService products;
 
-    public ProductController(ProductRepository products) {
+    public ProductController(ProductService products) {
         this.products = products;
     }
 
@@ -28,11 +28,7 @@ public class ProductController {
 
     @GetMapping("/{id}")
     public Product get(@PathVariable Long id) {
-        Product p = products.findById(id);
-        if (p == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found: " + id);
-        }
-        return p;
+        return products.get(id);
     }
 
     @GetMapping("/categories")
@@ -44,34 +40,21 @@ public class ProductController {
     public Map<String, Object> create(@RequestHeader(value = "X-Admin-Key", required = false) String key,
             @RequestBody ProductRequest req) {
         requireAdmin(key);
-        if (req.name() == null || req.name().isBlank() || req.price() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "name and price are required");
-        }
-        Product p = products.create(req.name(), req.description(),
-                req.price(), req.category() == null ? "general" : req.category(),
-                req.stock() == null ? 0 : req.stock());
-        return payload("Product created", p);
+        return payload("Product created", products.create(req));
     }
 
     @PutMapping("/{id}")
     public Map<String, Object> update(@RequestHeader(value = "X-Admin-Key", required = false) String key,
             @PathVariable Long id, @RequestBody ProductRequest req) {
         requireAdmin(key);
-        Product p = products.update(id, req.name(), req.description(), req.price(),
-                req.category(), req.stock());
-        if (p == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found: " + id);
-        }
-        return payload("Product updated", p);
+        return payload("Product updated", products.update(id, req));
     }
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@RequestHeader(value = "X-Admin-Key", required = false) String key,
             @PathVariable Long id) {
         requireAdmin(key);
-        if (!products.deleteById(id)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found: " + id);
-        }
+        products.delete(id);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("message", "Product deleted");
         payload.put("productId", id);
@@ -90,7 +73,4 @@ public class ProductController {
         payload.put("product", p);
         return payload;
     }
-
-    record ProductRequest(String name, String description, Double price, String category,
-            Integer stock) {}
 }

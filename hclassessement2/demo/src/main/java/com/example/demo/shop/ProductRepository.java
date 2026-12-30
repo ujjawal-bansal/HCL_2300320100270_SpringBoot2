@@ -93,4 +93,12 @@ public class ProductRepository {
     public boolean deleteById(Long id) {
         return jdbc.update("DELETE FROM products WHERE id = ?", id) > 0;
     }
+
+    public void decreaseStock(Long id, int quantity) {
+        jdbc.update("UPDATE products SET stock = stock - ? WHERE id = ?", quantity, id);
+    }
+
+    public void restoreStock(Long id, int quantity) {
+        jdbc.update("UPDATE products SET stock = stock + ? WHERE id = ?", quantity, id);
+    }
 }

@@ -33,4 +33,10 @@ curl http://localhost:8080/api/products/categories
 | Look up order history | `GET /api/orders?email=...` |
 | Cancel an order | `POST /api/orders/{id}/cancel` |
 
-The [controllers and repositories](hclassessement2/demo/src/main/java/com/example/demo/shop/) define the request fields. Product writes check an `X-Admin-Key` header against a constant in the source. Keep this exercise local and use fictional customer details.
+## Backend structure
+
+The [shop package](hclassessement2/demo/src/main/java/com/example/demo/shop/) groups the HTTP controllers, service classes, JDBC repositories and data records. Services validate customer and product changes, calculate cart totals and coordinate orders. Checkout saves the order, adjusts stock and clears the cart in one transaction. Cancellation verifies the email and order status before restoring stock.
+
+Run `mvn clean verify` from `hclassessement2/demo` with the same environment variables and a dedicated MySQL test database. The tests run the application’s schema initialization.
+
+The [controllers and request records](hclassessement2/demo/src/main/java/com/example/demo/shop/) define the request fields. Product writes check an `X-Admin-Key` header against a constant in the source. Keep this exercise local and use fictional customer details.
